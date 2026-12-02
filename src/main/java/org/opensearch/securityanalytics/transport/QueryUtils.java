@@ -6,7 +6,7 @@ package org.opensearch.securityanalytics.transport;
 
 import org.apache.lucene.search.BooleanClause;
 import org.opensearch.index.query.BoostingQueryBuilder;
-import org.opensearch.index.query.GeoShapeQueryBuilder;
+import org.opensearch.index.query.AbstractGeometryQueryBuilder;
 import org.opensearch.index.query.InnerHitBuilder;
 import org.opensearch.index.query.MoreLikeThisQueryBuilder;
 import org.opensearch.index.query.NestedQueryBuilder;
@@ -72,7 +72,7 @@ public class QueryUtils {
 
     /**
      * Checks if a query tree reads documents other than the ones it searches while it is rewritten. It refuses a terms
-     * lookup, a more like this query with like or unlike documents, a geo shape query with an indexed shape, a wrapper
+     * lookup, a more like this query with like or unlike documents, a geo shape or other geometry query (such as xy_shape) with an indexed shape, a wrapper
      * query (its inner query is not visible before the rewrite), and percolate, has_child and has_parent queries. Every
      * child is checked, including function score filters and the queries of boosting, script score and nested inner
      * hits.
@@ -288,6 +288,8 @@ public class QueryUtils {
             return sorts(innerHit.getSorts()) || highlight(innerHit.getHighlightBuilder()) || collapse(innerHit.getInnerCollapseBuilder());
         }
 
+        // A list of the query types known to read other documents during the rewrite. A new query type that does so,
+        // in core or in a plugin, must be added here, or the check lets it through.
         private static boolean fetches(QueryBuilder qb) {
             if (qb instanceof TermsQueryBuilder terms) {
                 return terms.termsLookup() != null;
@@ -295,8 +297,9 @@ public class QueryUtils {
             if (qb instanceof MoreLikeThisQueryBuilder mlt) {
                 return mlt.likeItems().length > 0 || mlt.unlikeItems().length > 0;
             }
-            if (qb instanceof GeoShapeQueryBuilder geoShape) {
-                return geoShape.indexedShapeId() != null;
+            // geo_shape, and plugin shape queries such as xy_shape, read an indexed shape through the same base class
+            if (qb instanceof AbstractGeometryQueryBuilder<?> geometry) {
+                return geometry.indexedShapeId() != null;
             }
             return qb instanceof WrapperQueryBuilder || FETCHING_QUERY_NAMES.contains(qb.getWriteableName());
         }

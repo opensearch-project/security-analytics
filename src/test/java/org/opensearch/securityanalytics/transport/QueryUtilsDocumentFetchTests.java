@@ -5,6 +5,7 @@
 package org.opensearch.securityanalytics.transport;
 
 import org.opensearch.index.query.BoolQueryBuilder;
+import org.opensearch.index.query.AbstractGeometryQueryBuilder;
 import org.opensearch.index.query.GeoShapeQueryBuilder;
 import org.opensearch.index.query.MatchAllQueryBuilder;
 import org.opensearch.index.query.MoreLikeThisQueryBuilder;
@@ -58,6 +59,49 @@ public class QueryUtilsDocumentFetchTests extends OpenSearchTestCase {
 
     public void testAGeoShapeWithAnIndexedShapeFetches() {
         assertTrue(QueryUtils.containsDocumentFetch(new GeoShapeQueryBuilder("shape", "shape-id").indexedShapeIndex("other")));
+    }
+
+    public void testAnyGeometryQueryWithAnIndexedShapeFetches() {
+        // A plugin shape query such as xy_shape shares the base class and its indexed shape lookup.
+        assertTrue(QueryUtils.containsDocumentFetch(new PluginShapeQueryBuilder("shape", "shape-id")));
+        assertTrue(QueryUtils.containsDocumentFetch(new BoolQueryBuilder().filter(new PluginShapeQueryBuilder("shape", "shape-id"))));
+    }
+
+    /** Stands for a geometry query that a plugin registers, as the geospatial plugin does with xy_shape. */
+    private static final class PluginShapeQueryBuilder extends AbstractGeometryQueryBuilder<PluginShapeQueryBuilder> {
+        PluginShapeQueryBuilder(String fieldName, String indexedShapeId) {
+            super(fieldName, indexedShapeId);
+        }
+
+        @Override
+        public String getWriteableName() {
+            return "xy_shape";
+        }
+
+        @Override
+        protected org.apache.lucene.search.Query buildShapeQuery(
+            org.opensearch.index.query.QueryShardContext context,
+            org.opensearch.index.mapper.MappedFieldType fieldType
+        ) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        protected void doShapeQueryXContent(org.opensearch.core.xcontent.XContentBuilder builder, Params params) {}
+
+        @Override
+        protected PluginShapeQueryBuilder newShapeQueryBuilder(String fieldName, org.opensearch.geometry.Geometry shape) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        protected PluginShapeQueryBuilder newShapeQueryBuilder(
+            String fieldName,
+            java.util.function.Supplier<org.opensearch.geometry.Geometry> shapeSupplier,
+            String indexedShapeId
+        ) {
+            throw new UnsupportedOperationException();
+        }
     }
 
     public void testAWrapperQueryIsRefused() {
