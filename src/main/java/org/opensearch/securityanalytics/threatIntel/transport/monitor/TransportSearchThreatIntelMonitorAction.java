@@ -42,6 +42,8 @@ import org.opensearch.transport.client.Client;
 import org.opensearch.transport.client.node.NodeClient;
 
 import static org.opensearch.securityanalytics.util.DetectorUtils.getEmptySearchResponse;
+import org.opensearch.securityanalytics.transport.PluginIndexSearchCheck;
+import java.util.Optional;
 
 public class TransportSearchThreatIntelMonitorAction extends HandledTransportAction<SearchThreatIntelMonitorRequest, SearchResponse> implements SecureTransportAction {
 
@@ -91,6 +93,11 @@ public class TransportSearchThreatIntelMonitorAction extends HandledTransportAct
                     "Terms lookup queries referencing external indices are not permitted", RestStatus.FORBIDDEN));
             return;
         }
+        Optional<OpenSearchStatusException> refusal = PluginIndexSearchCheck.refusal(request.searchRequest(), "threat intel monitor");
+        if (refusal.isPresent()) {{
+            listener.onFailure(refusal.get());
+            return;
+        }}
 
         this.threadPool.getThreadContext().stashContext();
 

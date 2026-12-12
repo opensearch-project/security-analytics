@@ -29,6 +29,8 @@ import org.opensearch.securityanalytics.transport.SecureTransportAction;
 import org.opensearch.tasks.Task;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.TransportService;
+import org.opensearch.securityanalytics.transport.PluginIndexSearchCheck;
+import java.util.Optional;
 
 public class TransportSearchTIFSourceConfigsAction extends HandledTransportAction<SASearchTIFSourceConfigsRequest, SearchResponse> implements SecureTransportAction {
 
@@ -80,11 +82,11 @@ public class TransportSearchTIFSourceConfigsAction extends HandledTransportActio
                     "Terms lookup queries referencing external indices are not permitted", RestStatus.FORBIDDEN));
             return;
         }
-        if (QueryUtils.sourceContainsDocumentFetch(source)) {
-            actionListener.onFailure(new OpenSearchStatusException(
-                    "Queries that read other documents while they are rewritten are not permitted in threat intel source config search", RestStatus.BAD_REQUEST));
+        Optional<OpenSearchStatusException> refusal = PluginIndexSearchCheck.refusal(source, "threat intel source config");
+        if (refusal.isPresent()) {{
+            actionListener.onFailure(refusal.get());
             return;
-        }
+        }}
 
         this.threadPool.getThreadContext().stashContext(); // stash context to make calls as admin client
 

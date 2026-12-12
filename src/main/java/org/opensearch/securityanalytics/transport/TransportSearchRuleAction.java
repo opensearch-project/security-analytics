@@ -39,6 +39,7 @@ import org.opensearch.transport.client.Client;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.Optional;
 
 public class TransportSearchRuleAction extends HandledTransportAction<SearchRuleRequest, SearchResponse> {
 
@@ -96,11 +97,11 @@ public class TransportSearchRuleAction extends HandledTransportAction<SearchRule
                         "Terms lookup queries referencing external indices are not permitted in rule search", RestStatus.FORBIDDEN));
                 return;
             }
-            if (QueryUtils.sourceContainsDocumentFetch(source)) {
-                listener.onFailure(new OpenSearchStatusException(
-                        "Queries that read other documents while they are rewritten are not permitted in rule search", RestStatus.BAD_REQUEST));
+            Optional<OpenSearchStatusException> refusal = PluginIndexSearchCheck.refusal(request.getSearchRequest(), "rule");
+            if (refusal.isPresent()) {{
+                listener.onFailure(refusal.get());
                 return;
-            }
+            }}
             // The search runs with no user, so it may only target the rules index the request is for.
             request.getSearchRequest().indices(request.isPrepackaged() ? Rule.PRE_PACKAGED_RULES_INDEX : Rule.CUSTOM_RULES_INDEX);
 
