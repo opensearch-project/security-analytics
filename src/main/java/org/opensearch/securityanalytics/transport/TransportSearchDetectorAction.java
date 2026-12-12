@@ -31,6 +31,7 @@ import org.opensearch.transport.TransportService;
 import org.opensearch.transport.client.Client;
 
 import static org.opensearch.securityanalytics.util.DetectorUtils.getEmptySearchResponse;
+import java.util.Optional;
 
 public class TransportSearchDetectorAction extends HandledTransportAction<SearchDetectorRequest, SearchResponse> implements SecureTransportAction {
 
@@ -90,6 +91,11 @@ public class TransportSearchDetectorAction extends HandledTransportAction<Search
                     "Terms lookup queries referencing external indices are not permitted in detector search", RestStatus.FORBIDDEN));
             return;
         }
+        Optional<OpenSearchStatusException> refusal = PluginIndexSearchCheck.refusal(searchDetectorRequest.searchRequest(), "detector");
+        if (refusal.isPresent()) {{
+            actionListener.onFailure(refusal.get());
+            return;
+        }}
 
         this.threadPool.getThreadContext().stashContext();
         if (!detectorIndices.detectorIndexExists()) {

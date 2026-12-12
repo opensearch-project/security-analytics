@@ -28,6 +28,7 @@ import org.opensearch.tasks.Task;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.TransportService;
 import org.opensearch.transport.client.Client;
+import java.util.Optional;
 
 public class TransportSearchCustomLogTypeAction extends HandledTransportAction<SearchCustomLogTypeRequest, SearchResponse> implements SecureTransportAction {
 
@@ -81,11 +82,11 @@ public class TransportSearchCustomLogTypeAction extends HandledTransportAction<S
                     "Terms lookup queries referencing external indices are not permitted in log type search", RestStatus.FORBIDDEN));
             return;
         }
-        if (QueryUtils.sourceContainsDocumentFetch(source)) {
-            listener.onFailure(new OpenSearchStatusException(
-                    "Queries that read other documents while they are rewritten are not permitted in log type search", RestStatus.BAD_REQUEST));
+        Optional<OpenSearchStatusException> refusal = PluginIndexSearchCheck.refusal(request.searchRequest(), "log type");
+        if (refusal.isPresent()) {{
+            listener.onFailure(refusal.get());
             return;
-        }
+        }}
 
         logTypeService.searchLogTypes(request.searchRequest(), new ActionListener<>() {
             @Override

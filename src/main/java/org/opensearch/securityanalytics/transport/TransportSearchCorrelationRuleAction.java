@@ -34,6 +34,7 @@ import org.opensearch.securityanalytics.util.CorrelationRuleIndices;
 import org.opensearch.securityanalytics.util.SecurityAnalyticsException;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
+import java.util.Optional;
 
 public class TransportSearchCorrelationRuleAction extends HandledTransportAction<SearchCorrelationRuleRequest, SearchResponse> {
 
@@ -87,11 +88,11 @@ public class TransportSearchCorrelationRuleAction extends HandledTransportAction
                     "Terms lookup queries referencing external indices are not permitted in correlation rule search", RestStatus.FORBIDDEN));
             return;
         }
-        if (QueryUtils.sourceContainsDocumentFetch(source)) {
-            listener.onFailure(new OpenSearchStatusException(
-                    "Queries that read other documents while they are rewritten are not permitted in correlation rule search", RestStatus.BAD_REQUEST));
+        Optional<OpenSearchStatusException> refusal = PluginIndexSearchCheck.refusal(request.getSearchRequest(), "correlation rule");
+        if (refusal.isPresent()) {{
+            listener.onFailure(refusal.get());
             return;
-        }
+        }}
         // The search runs as the plugin subject, so it may only target the correlation rule index.
         request.getSearchRequest().indices(CorrelationRule.CORRELATION_RULE_INDEX);
 
