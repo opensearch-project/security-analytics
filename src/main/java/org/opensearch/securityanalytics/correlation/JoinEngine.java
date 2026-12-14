@@ -49,10 +49,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -217,7 +217,7 @@ public class JoinEngine {
 
     private void onAutoCorrelations(Detector detector, Finding finding, Map<String, List<String>> autoCorrelations) {
         String detectorType = detector.getDetectorType().toLowerCase(Locale.ROOT);
-        List<String> indices = detector.getInputs().get(0).getIndices();
+        String sourceIndex = finding.getIndex();
         List<String> relatedDocIds = finding.getCorrelatedDocIds();
 
         NestedQueryBuilder queryBuilder = QueryBuilders.nestedQuery(
@@ -253,12 +253,12 @@ public class JoinEngine {
                 CorrelationRule rule = CorrelationRule.parse(xcp, hit.getId(), hit.getVersion());
                 correlationRules.add(rule);
             }
-            getValidDocuments(detectorType, indices, correlationRules, relatedDocIds, autoCorrelations);
+            getValidDocuments(detectorType, sourceIndex, correlationRules, relatedDocIds, autoCorrelations);
         }, e -> {
             try {
                 log.error("[CORRELATIONS] Exception encountered while searching correlation rule index for finding id {}",
                         finding.getId(), e);
-                getValidDocuments(detectorType, indices, List.of(), List.of(), autoCorrelations);
+                getValidDocuments(detectorType, sourceIndex, List.of(), List.of(), autoCorrelations);
             } catch (Exception ex) {
                 onFailure(ex);
             }
@@ -268,39 +268,43 @@ public class JoinEngine {
     /**
      * this method checks if the finding to be correlated has valid related docs(or not) which match join criteria.
      */
-    private void getValidDocuments(String detectorType, List<String> indices, List<CorrelationRule> correlationRules, List<String> relatedDocIds, Map<String, List<String>> autoCorrelations) {
+    private void getValidDocuments(String detectorType, String sourceIndex, List<CorrelationRule> correlationRules, List<String> relatedDocIds, Map<String, List<String>> autoCorrelations) {
         MultiSearchRequest mSearchRequest = new MultiSearchRequest();
-        List<CorrelationRule> validCorrelationRules = new ArrayList<>();
-        List<String> validFields = new ArrayList<>();
+        List<Pair<CorrelationRule, CorrelationQuery>> sources = new ArrayList<>();
 
         for (CorrelationRule rule: correlationRules) {
-            Optional<CorrelationQuery> query = rule.getCorrelationQueries().stream()
-                    .filter(correlationQuery -> correlationQuery.getCategory().equals(detectorType)).findFirst();
-
-            if (query.isPresent()) {
+            if (rule.getCorrelationQueries().stream().anyMatch(query -> query.getField() == null && query.getQuery() == null)) {
+                log.warn("Skipping correlation rule {} with an entry missing both field and query", rule.getId());
+                continue;
+            }
+            for (CorrelationQuery query: rule.getCorrelationQueries()) {
+                if (!query.getCategory().equals(detectorType)) {
+                    continue;
+                }
                 BoolQueryBuilder queryBuilder = QueryBuilders.boolQuery()
-                        .filter(QueryBuilders.termsQuery("_id", relatedDocIds));
+                        .filter(QueryBuilders.termsQuery("_id", relatedDocIds))
+                        .filter(QueryBuilders.termQuery("_index", sourceIndex));
 
-                if (query.get().getField() != null) {
-                    queryBuilder = queryBuilder.must(QueryBuilders.existsQuery(query.get().getField()));
-                } else {
-                    queryBuilder = queryBuilder.must(QueryBuilders.queryStringQuery(query.get().getQuery()));
+                if (query.getField() != null) {
+                    queryBuilder = queryBuilder.must(QueryBuilders.existsQuery(query.getField()));
+                }
+                if (query.getQuery() != null) {
+                    queryBuilder = queryBuilder.must(QueryBuilders.queryStringQuery(query.getQuery()));
                 }
                 SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder();
                 searchSourceBuilder.query(queryBuilder);
                 searchSourceBuilder.fetchSource(false);
-                if (query.get().getField() != null) {
-                    searchSourceBuilder.fetchField(query.get().getField());
+                if (query.getField() != null) {
+                    searchSourceBuilder.fetchField(query.getField());
                 }
                 searchSourceBuilder.size(10000);
                 SearchRequest searchRequest = new SearchRequest();
-                searchRequest.indices(indices.toArray(new String[]{}));
+                searchRequest.indices(query.getIndex());
                 searchRequest.source(searchSourceBuilder);
                 searchRequest.preference(Preference.PRIMARY_FIRST.type());
                 searchRequest.setCancelAfterTimeInterval(TimeValue.timeValueSeconds(30L));
 
-                validCorrelationRules.add(rule);
-                validFields.add(query.get().getField());
+                sources.add(Pair.of(rule, query));
                 mSearchRequest.add(searchRequest);
             }
         }
@@ -310,27 +314,31 @@ public class JoinEngine {
                 MultiSearchResponse.Item[] responses = items.getResponses();
                 List<FilteredCorrelationRule> filteredCorrelationRules = new ArrayList<>();
 
-                int idx = 0;
-                for (MultiSearchResponse.Item response : responses) {
+                for (int idx = 0; idx < responses.length; ++idx) {
+                    MultiSearchResponse.Item response = responses[idx];
                     if (response.isFailure()) {
                         log.info(response.getFailureMessage());
                         continue;
                     }
 
-                    if (response.getResponse().getHits().getHits().length > 0L) {
-                        filteredCorrelationRules.add(new FilteredCorrelationRule(validCorrelationRules.get(idx),
-                                response.getResponse().getHits().getHits(), validFields.get(idx)));
+                    SearchHit[] hits = response.getResponse().getHits().getHits();
+                    if (hits.length > 0) {
+                        Pair<CorrelationRule, CorrelationQuery> source = sources.get(idx);
+                        filteredCorrelationRules.add(new FilteredCorrelationRule(source.getKey(), hits, source.getValue()));
                     }
-                    ++idx;
                 }
 
                 Map<String, List<CorrelationQuery>> categoryToQueriesMap = new HashMap<>();
                 Map<String, Long> categoryToTimeWindowMap = new HashMap<>();
+                Set<CorrelationRule> matchedRules = new LinkedHashSet<>();
                 for (FilteredCorrelationRule rule: filteredCorrelationRules) {
                     List<CorrelationQuery> queries = rule.correlationRule.getCorrelationQueries();
                     Long timeWindow = rule.correlationRule.getCorrTimeWindow();
 
                     for (CorrelationQuery query: queries) {
+                        if (query == rule.source || (query.getField() != null && rule.source.getField() == null)) {
+                            continue;
+                        }
                         List<CorrelationQuery> correlationQueries;
                         if (categoryToQueriesMap.containsKey(query.getCategory())) {
                             correlationQueries = categoryToQueriesMap.get(query.getCategory());
@@ -349,7 +357,7 @@ public class JoinEngine {
                             SearchHit[] hits = rule.filteredDocs;
                             StringBuilder qb = new StringBuilder(query.getField()).append(":(");
                             for (int i = 0; i < hits.length; ++i) {
-                                String value = hits[i].field(rule.field).getValue();
+                                String value = hits[i].field(rule.source.getField()).getValue();
                                 qb.append(value);
                                 if (i < hits.length-1) {
                                     qb.append(" OR ");
@@ -358,15 +366,16 @@ public class JoinEngine {
                                 }
                             }
                             if (query.getQuery() != null) {
-                                qb.append(" AND ").append(query.getQuery());
+                                qb.append(" AND (").append(query.getQuery()).append(")");
                             }
                             correlationQueries.add(new CorrelationQuery(query.getIndex(), qb.toString(), query.getCategory(), null));
                         }
                         categoryToQueriesMap.put(query.getCategory(), correlationQueries);
+                        matchedRules.add(rule.correlationRule);
                     }
                 }
                 searchFindingsByTimestamp(detectorType, categoryToQueriesMap, categoryToTimeWindowMap,
-                        filteredCorrelationRules.stream().map(it -> it.correlationRule).collect(Collectors.toList()),
+                        new ArrayList<>(matchedRules),
                         autoCorrelations
                 );
             }, this::onFailure));
@@ -605,12 +614,12 @@ public class JoinEngine {
     static class FilteredCorrelationRule {
         CorrelationRule correlationRule;
         SearchHit[] filteredDocs;
-        String field;
+        CorrelationQuery source;
 
-        public FilteredCorrelationRule(CorrelationRule correlationRule, SearchHit[] filteredDocs, String field) {
+        public FilteredCorrelationRule(CorrelationRule correlationRule, SearchHit[] filteredDocs, CorrelationQuery source) {
             this.correlationRule = correlationRule;
             this.filteredDocs = filteredDocs;
-            this.field = field;
+            this.source = source;
         }
     }
 }

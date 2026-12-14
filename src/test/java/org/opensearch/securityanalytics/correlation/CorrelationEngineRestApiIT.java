@@ -15,12 +15,15 @@ import org.opensearch.search.SearchHit;
 import org.opensearch.securityanalytics.SecurityAnalyticsPlugin;
 import org.opensearch.securityanalytics.SecurityAnalyticsRestTestCase;
 import org.opensearch.securityanalytics.TestHelpers;
+import org.opensearch.securityanalytics.model.CorrelationQuery;
+import org.opensearch.securityanalytics.model.CorrelationRule;
 import org.opensearch.securityanalytics.model.CustomLogType;
 import org.opensearch.securityanalytics.model.Detector;
 import org.opensearch.securityanalytics.model.DetectorInput;
 import org.opensearch.securityanalytics.model.DetectorRule;
 import org.opensearch.securityanalytics.model.DetectorTrigger;
 import org.opensearch.securityanalytics.settings.SecurityAnalyticsSettings;
+import org.opensearch.securityanalytics.util.CorrelationIndices;
 import org.opensearch.test.rest.OpenSearchRestTestCase;
 
 import java.io.IOException;
@@ -516,7 +519,9 @@ public class CorrelationEngineRestApiIT extends SecurityAnalyticsRestTestCase {
         );
     }
 
-    public void testBasicCorrelationEngineWorkflowWithFieldBasedRules() throws IOException, InterruptedException {
+    @SuppressWarnings("unchecked")
+    public void testBasicCorrelationEngineWorkflowWithFieldBasedRules() throws Exception {
+        updateClusterSetting(SecurityAnalyticsSettings.ENABLE_AUTO_CORRELATIONS.getKey(), "false");
         Long startTime = System.currentTimeMillis();
         String index = createTestIndex("cloudtrail", cloudtrailMappings());
         // Execute CreateMappingsAction to add alias mapping for index
@@ -555,7 +560,23 @@ public class CorrelationEngineRestApiIT extends SecurityAnalyticsRestTestCase {
         responseBody = asMap(createResponse);
         String createdId2 = responseBody.get("_id").toString();
 
-        createCloudtrailFieldBasedRule(index, "requestParameters.userName", null);
+        String field = "requestParameters.userName";
+        String ruleId = createCloudtrailFieldBasedRule(index, field, null);
+        String otherIndex = createTestIndex("other-cloudtrail", cloudtrailMappings());
+        indexDoc(otherIndex, "richard-delete", randomCloudtrailDoc("John", "DeleteUser"));
+        createCloudtrailFieldBasedRule(otherIndex, field, null);
+
+        Request alias = new Request("PUT", "/" + index + "/_alias/john-events");
+        alias.setJsonEntity("{\"filter\":{\"term\":{\"requestParameters.userName.keyword\":\"John\"}}}");
+        client().performRequest(alias);
+        createCloudtrailFieldBasedRule("john-events", field, null);
+
+        CorrelationQuery unkeyed = new CorrelationQuery(index, "EventName:DeleteUser", "cloudtrail", null);
+        CorrelationQuery keyed = new CorrelationQuery(index, "EventName:UpdateUser", "cloudtrail", field);
+        CorrelationRule mixed = new CorrelationRule(CorrelationRule.NO_ID, CorrelationRule.NO_VERSION, "mixed", List.of(unkeyed, keyed), null, null);
+        Request createMixedRule = new Request("POST", "/_plugins/_security_analytics/correlation/rules");
+        createMixedRule.setJsonEntity(toJsonString(mixed));
+        assertEquals(RestStatus.CREATED, restStatus(client().performRequest(createMixedRule)));
 
         Detector cloudtrailDetector = randomDetectorWithInputsAndTriggersAndType(List.of(new DetectorInput("cloudtrail detector for security analytics", List.of(index),
                         List.of(new DetectorRule(createdId1), new DetectorRule(createdId2)),
@@ -581,44 +602,57 @@ public class CorrelationEngineRestApiIT extends SecurityAnalyticsRestTestCase {
 
         String monitorId = ((List<String>) ((Map<String, Object>) hit.getSourceAsMap().get("detector")).get("monitor_id")).get(0);
 
-        indexDoc(index, "1", randomCloudtrailDoc("Richard", "CreateUser"));
+        indexDoc(index, "john-create-1", randomCloudtrailDoc("John", "CreateUser"));
         executeAlertingMonitor(monitorId, Collections.emptyMap());
-        Thread.sleep(1000);
-        indexDoc(index, "4", randomCloudtrailDoc("deysubho", "CreateUser"));
+        ensureHealth(systemIndexClient(), CorrelationIndices.CORRELATION_METADATA_INDEX, r -> r.addParameter("wait_for_status", "yellow"));
+        awaitIndexedFindings(1);
+
+        indexDoc(index, "john-create-2", randomCloudtrailDoc("John", "CreateUser"));
+        indexDoc(index, "richard-create", randomCloudtrailDoc("Richard", "CreateUser"));
+        indexDoc(index, "mary-delete", randomCloudtrailDoc("Mary", "DeleteUser"));
         executeAlertingMonitor(monitorId, Collections.emptyMap());
-        Thread.sleep(1000);
+        awaitIndexedFindings(4);
 
-        indexDoc(index, "2", randomCloudtrailDoc("Richard", "DeleteUser"));
+        indexDoc(index, "richard-delete", randomCloudtrailDoc("Richard", "DeleteUser"));
+        indexDoc(index, "mary-create", randomCloudtrailDoc("Mary", "CreateUser"));
         executeAlertingMonitor(monitorId, Collections.emptyMap());
 
-        // Call GetFindings API
-        Map<String, String> params = new HashMap<>();
-        params.put("detectorType", "cloudtrail");
-        Response getFindingsResponse = makeRequest(client(), "GET", SecurityAnalyticsPlugin.FINDINGS_BASE_URI + "/_search", params, null);
-        Map<String, Object> getFindingsBody = entityAsMap(getFindingsResponse);
+        assertBusy(() -> {
+            Map<String, String> findings = cloudtrailFindingsByDocument();
+            assertEquals(6, findings.size());
+            Request list = new Request("GET", "/_plugins/_security_analytics/correlations");
+            list.addParameter("start_timestamp", startTime.toString());
+            list.addParameter("end_timestamp", Long.toString(System.currentTimeMillis()));
+            List<Map<String, Object>> pairs = (List<Map<String, Object>>) entityAsMap(client().performRequest(list)).get("findings");
+            assertEquals(2, pairs.size());
+            Map<String, String> matches = new HashMap<>();
+            for (Map<String, Object> pair : pairs) {
+                assertEquals(List.of(ruleId), pair.get("rules"));
+                matches.put((String) pair.get("finding1"), (String) pair.get("finding2"));
+            }
+            assertEquals(Map.of(findings.get("richard-delete"), findings.get("richard-create"),
+                    findings.get("mary-create"), findings.get("mary-delete")), matches);
+        }, 30, TimeUnit.SECONDS);
+    }
 
-        Thread.sleep(5000);
+    private void awaitIndexedFindings(int count) throws Exception {
+        assertBusy(() -> {
+            List<SearchHit> records = executeSearch(CorrelationIndices.CORRELATION_HISTORY_INDEX_PATTERN_REGEXP,
+                    "{\"query\":{\"term\":{\"recordType\":\"finding\"}}}", false);
+            assertEquals(count, records.stream().map(hit -> hit.getSourceAsMap().get("finding1")).distinct().count());
+        }, 30, TimeUnit.SECONDS);
+    }
 
-        OpenSearchRestTestCase.waitUntil(
-                () -> {
-                    try {
-                        Long endTime = System.currentTimeMillis();
-                        Request restRequest = new Request("GET", "/_plugins/_security_analytics/correlations?start_timestamp=" + startTime + "&end_timestamp=" + endTime);
-                        Response restResponse = client().performRequest(restRequest);
-
-                        Map<String, Object> responseMap = entityAsMap(restResponse);
-                        List<Object> results = (List<Object>) responseMap.get("findings");
-                        if (results.size() == 1) {
-                            Assert.assertTrue(true);
-                            return true;
-                        }
-                        return false;
-                    } catch (Exception ex) {
-                        return false;
-                    }
-                },
-                2, TimeUnit.MINUTES
-        );
+    @SuppressWarnings("unchecked")
+    private Map<String, String> cloudtrailFindingsByDocument() throws IOException {
+        Response response = makeRequest(client(), "GET", SecurityAnalyticsPlugin.FINDINGS_BASE_URI + "/_search",
+                Map.of("detectorType", "cloudtrail"), null);
+        List<Map<String, Object>> findings = (List<Map<String, Object>>) entityAsMap(response).get("findings");
+        Map<String, String> ids = new HashMap<>();
+        for (Map<String, Object> finding : findings) {
+            ids.put(((List<String>) finding.get("related_doc_ids")).get(0), (String) finding.get("id"));
+        }
+        return ids;
     }
 
     public void testBasicCorrelationEngineWorkflowWithFieldBasedRulesOnMultipleLogTypes() throws IOException, InterruptedException {
