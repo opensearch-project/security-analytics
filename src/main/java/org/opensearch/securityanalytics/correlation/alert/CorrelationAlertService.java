@@ -232,13 +232,9 @@ public class CorrelationAlertService {
                 bulkRequest.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
                 // Iterate through the search hits
                 for (SearchHit hit : searchResponse.getHits().getHits()) {
-                    // Construct a script to update the document with the new state and acknowledgedTime
-                    Script script = new Script(ScriptType.INLINE, "painless",
-                            "ctx._source.state = params.state; ctx._source.acknowledged_time = params.time",
-                            Map.of("state", Alert.State.ACKNOWLEDGED, "time", Instant.now()));
-                    // Create an update request with the script
+                    // Set the new state and acknowledged time with a partial document update (no script needed)
                     UpdateRequest updateRequest = new UpdateRequest(CorrelationIndices.CORRELATION_ALERT_INDEX, hit.getId())
-                            .script(script);
+                            .doc(Map.of(STATE_FIELD, Alert.State.ACKNOWLEDGED.toString(), ACKNOWLEDGED_TIME_FIELD, Instant.now()));
 
                     // Add the update request to the bulk request
                     bulkRequest.add(updateRequest);
