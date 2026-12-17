@@ -18,6 +18,8 @@ import org.apache.lucene.search.TotalHits;
 import org.opensearch.action.bulk.BulkAction;
 import org.opensearch.action.bulk.BulkItemResponse;
 import org.opensearch.action.bulk.BulkResponse;
+import org.opensearch.action.update.UpdateRequest;
+import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.search.SearchAction;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.ShardSearchFailure;
@@ -38,6 +40,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -131,6 +134,34 @@ public class CorrelationAlertServiceTests  extends OpenSearchTestCase {
             for (RecordingClient.Call call : delegate.calls()) {
                 assertEquals(call.action(), TestPluginSubject.NAME, call.subject());
             }
+        }
+    }
+
+    public void testAcknowledgeAlertsUsesAPartialDocumentUpdateNotAScript() throws Exception {
+        try (RecordingClient delegate = new RecordingClient(getTestName())) {
+            SearchHit hit = new SearchHit(0, "alert-1", Collections.emptyMap(), Collections.emptyMap());
+            CorrelationAlert alert = new CorrelationAlert(Collections.emptyList(), "rule-1", "rule", "alert-1", 1L, 1, null, "trigger",
+                    Alert.State.ACTIVE, Instant.now(), Instant.now(), null, null, "high", new ArrayList<>());
+            hit.sourceRef(BytesReference.bytes(alert.toXContent(XContentFactory.jsonBuilder(), ToXContent.EMPTY_PARAMS)));
+            SearchHits hits = new SearchHits(new SearchHit[] { hit }, new TotalHits(1, TotalHits.Relation.EQUAL_TO), 1f);
+            delegate.respond(SearchAction.INSTANCE, () -> new SearchResponse(
+                    new InternalSearchResponse(hits, null, null, null, false, null, 1),
+                    null, 1, 1, 0, 1, ShardSearchFailure.EMPTY_ARRAY, SearchResponse.Clusters.EMPTY));
+            delegate.respond(BulkAction.INSTANCE, () -> new BulkResponse(new BulkItemResponse[0], 1));
+            SecurityAnalyticsPluginClient client = new SecurityAnalyticsPluginClient(delegate);
+            client.setSubject(new TestPluginSubject(delegate.threadPool().getThreadContext()));
+
+            PlainActionFuture<AckCorrelationAlertsResponse> response = new PlainActionFuture<>();
+            new CorrelationAlertService(client, NamedXContentRegistry.EMPTY).acknowledgeAlerts(List.of("alert-1"), response);
+            response.get(10, TimeUnit.SECONDS);
+
+            BulkRequest bulk = (BulkRequest) delegate.calls().get(1).request();
+            UpdateRequest update = (UpdateRequest) bulk.requests().get(0);
+            assertNull("no script, so it works with Painless disabled", update.script());
+            Map<String, Object> doc = update.doc().sourceAsMap();
+            assertEquals("ACKNOWLEDGED", doc.get("state"));
+            // stored as an ISO-8601 string, the format CorrelationAlertsList parses back
+            assertNotNull(Instant.parse((String) doc.get("acknowledged_time")));
         }
     }
 }
