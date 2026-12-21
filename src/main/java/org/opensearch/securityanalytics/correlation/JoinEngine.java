@@ -159,8 +159,8 @@ public class JoinEngine {
                     MultiSearchResponse.Item[] responses = items.getResponses();
 
                     Map<String, List<String>> autoCorrelationsMap = new HashMap<>();
-                    int idx = 0;
-                    for (MultiSearchResponse.Item item : responses) {
+                    for (int idx = 0; idx < responses.length; ++idx) {
+                        MultiSearchResponse.Item item = responses[idx];
                         if (item.isFailure()) {
                             log.info(item.getFailureMessage());
                             continue;
@@ -205,7 +205,6 @@ public class JoinEngine {
                                 }
                             }
                         }
-                        ++idx;
                     }
                     onAutoCorrelations(detector, finding, autoCorrelationsMap);
                 }, this::onFailure));
@@ -310,8 +309,8 @@ public class JoinEngine {
                 MultiSearchResponse.Item[] responses = items.getResponses();
                 List<FilteredCorrelationRule> filteredCorrelationRules = new ArrayList<>();
 
-                int idx = 0;
-                for (MultiSearchResponse.Item response : responses) {
+                for (int idx = 0; idx < responses.length; ++idx) {
+                    MultiSearchResponse.Item response = responses[idx];
                     if (response.isFailure()) {
                         log.info(response.getFailureMessage());
                         continue;
@@ -321,7 +320,6 @@ public class JoinEngine {
                         filteredCorrelationRules.add(new FilteredCorrelationRule(validCorrelationRules.get(idx),
                                 response.getResponse().getHits().getHits(), validFields.get(idx)));
                     }
-                    ++idx;
                 }
 
                 Map<String, List<CorrelationQuery>> categoryToQueriesMap = new HashMap<>();
@@ -408,8 +406,8 @@ public class JoinEngine {
                 MultiSearchResponse.Item[] responses = items.getResponses();
                 Map<String, DocSearchCriteria> relatedDocsMap = new HashMap<>();
 
-                int idx = 0;
-                for (MultiSearchResponse.Item response : responses) {
+                for (int idx = 0; idx < responses.length; ++idx) {
+                    MultiSearchResponse.Item response = responses[idx];
                     if (response.isFailure()) {
                         log.info(response.getFailureMessage());
                         continue;
@@ -430,7 +428,6 @@ public class JoinEngine {
                                     indices,
                                     queries,
                                     relatedDocIds));
-                    ++idx;
                 }
                 searchDocsWithFilterKeys(detectorType, relatedDocsMap, categoryToTimeWindowMap, correlationRules, autoCorrelations);
             }, this::onFailure));
@@ -474,8 +471,8 @@ public class JoinEngine {
                 MultiSearchResponse.Item[] responses = items.getResponses();
                 Map<String, List<String>> filteredRelatedDocIds = new HashMap<>();
 
-                int idx = 0;
-                for (MultiSearchResponse.Item response : responses) {
+                for (int idx = 0; idx < responses.length; ++idx) {
+                    MultiSearchResponse.Item response = responses[idx];
                     if (response.isFailure()) {
                         log.info(response.getFailureMessage());
                         continue;
@@ -488,7 +485,6 @@ public class JoinEngine {
                         docIds.add(hit.getId());
                     }
                     filteredRelatedDocIds.put(categories.get(idx), docIds);
-                    ++idx;
                 }
                 getCorrelatedFindings(detectorType, filteredRelatedDocIds, categoryToTimeWindowMap, correlationRules, autoCorrelations);
             }, this::onFailure));
@@ -536,11 +532,10 @@ public class JoinEngine {
                 MultiSearchResponse.Item[] responses = items.getResponses();
                 Map<String, List<String>> correlatedFindings = new HashMap<>();
 
-                int idx = 0;
-                for (MultiSearchResponse.Item response : responses) {
+                for (int idx = 0; idx < responses.length; ++idx) {
+                    MultiSearchResponse.Item response = responses[idx];
                     if (response.isFailure()) {
                         log.info(response.getFailureMessage());
-                        ++idx;
                         continue;
                     }
 
@@ -554,7 +549,6 @@ public class JoinEngine {
                     if (!findings.isEmpty()) {
                         correlatedFindings.put(categories.get(idx), findings);
                     }
-                    ++idx;
                 }
 
                 if (!correlatedFindings.isEmpty()) {
