@@ -59,6 +59,7 @@ public class JoinEngineRuleLookupTests extends OpenSearchTestCase {
             Instant.now(), "execution");
     private Runnable afterFirstSearch = () -> {};
     private boolean failAfterFirstSearch = false;
+    private boolean timeOutAfterFirstSearch = false;
     private int searches = 0;
 
     public void testEveryRuleIsEvaluated() throws IOException {
@@ -98,6 +99,17 @@ public class JoinEngineRuleLookupTests extends OpenSearchTestCase {
         verify(action, never()).onFailures(any());
     }
 
+    public void testTimedOutLookupStillRecordsTheFinding() throws IOException {
+        IntStream.range(0, 2345).forEach(i -> writeRule("rule-" + i, "field:" + i));
+        timeOutAfterFirstSearch = true;
+
+        correlate();
+
+        assertEquals(List.of(), evaluatedQueries);
+        verify(action).getTimestampFeature(LOG_TYPE, null, finding, List.of());
+        verify(action, never()).onFailures(any());
+    }
+
     private void writeRule(String id, String query) {
         long seqNo = rulesIndex.isEmpty() ? 0L : rulesIndex.lastKey() + 1;
         rulesIndex.put(seqNo, new CorrelationRule(id, 1L, id, List.of(new CorrelationQuery("vpc_flow", query, LOG_TYPE, null)), 300000L, null));
@@ -114,6 +126,7 @@ public class JoinEngineRuleLookupTests extends OpenSearchTestCase {
                 return null;
             }
             SearchResponse response = searchRules(request.source());
+            when(response.isTimedOut()).thenReturn(searches > 1 && timeOutAfterFirstSearch);
             if (searches == 1) {
                 afterFirstSearch.run();
             }

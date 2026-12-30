@@ -265,7 +265,7 @@ public class JoinEngine {
 
         client.search(searchRequest, ActionListener.wrap(response -> {
             if (response.isTimedOut()) {
-                onFailure(new OpenSearchStatusException("Search request timed out", RestStatus.REQUEST_TIMEOUT));
+                listener.onFailure(new OpenSearchStatusException("Search request timed out", RestStatus.REQUEST_TIMEOUT));
                 return;
             }
 
