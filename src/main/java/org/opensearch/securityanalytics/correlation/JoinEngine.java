@@ -31,6 +31,7 @@ import org.opensearch.index.query.RangeQueryBuilder;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.sort.SortOrder;
 import org.opensearch.securityanalytics.config.monitors.DetectorMonitorConfig;
 import org.opensearch.securityanalytics.correlation.alert.CorrelationAlertService;
 import org.opensearch.securityanalytics.correlation.alert.CorrelationRuleScheduler;
@@ -48,7 +49,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -58,6 +59,9 @@ import java.util.stream.Collectors;
 
 
 public class JoinEngine {
+
+    /** Number of correlation rules read per search. All pages are read, so this does not limit the number of rules. */
+    private static final int CORRELATION_RULES_PAGE_SIZE = 1000;
 
     private final Client client;
 
@@ -220,6 +224,25 @@ public class JoinEngine {
         List<String> indices = detector.getInputs().get(0).getIndices();
         List<String> relatedDocIds = finding.getCorrelatedDocIds();
 
+        searchCorrelationRules(detectorType, null, new LinkedHashMap<>(), ActionListener.wrap(
+                correlationRules -> getValidDocuments(detectorType, indices, correlationRules, relatedDocIds, autoCorrelations),
+                e -> {
+                    try {
+                        log.error("[CORRELATIONS] Exception encountered while searching correlation rule index for finding id {}",
+                                finding.getId(), e);
+                        getValidDocuments(detectorType, indices, List.of(), List.of(), autoCorrelations);
+                    } catch (Exception ex) {
+                        onFailure(ex);
+                    }
+                }));
+    }
+
+    /**
+     * this method reads all correlation rules of the log category, page by page. Pages are sorted by sequence number, which is
+     * unique because the correlation rule index has a single shard. A rule which is updated between two pages gets a higher
+     * sequence number, so it is not missed, and its new version replaces the one already read.
+     */
+    private void searchCorrelationRules(String detectorType, Object[] searchAfter, Map<String, CorrelationRule> correlationRules, ActionListener<List<CorrelationRule>> listener) {
         NestedQueryBuilder queryBuilder = QueryBuilders.nestedQuery(
                 "correlate",
                 QueryBuilders.matchQuery("correlate.category", detectorType),
@@ -228,6 +251,11 @@ public class JoinEngine {
         SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder();
         searchSourceBuilder.query(queryBuilder);
         searchSourceBuilder.fetchSource(true);
+        searchSourceBuilder.size(CORRELATION_RULES_PAGE_SIZE);
+        searchSourceBuilder.sort("_seq_no", SortOrder.ASC);
+        if (searchAfter != null) {
+            searchSourceBuilder.searchAfter(searchAfter);
+        }
 
         SearchRequest searchRequest = new SearchRequest();
         searchRequest.indices(CorrelationRule.CORRELATION_RULE_INDEX);
@@ -237,32 +265,26 @@ public class JoinEngine {
 
         client.search(searchRequest, ActionListener.wrap(response -> {
             if (response.isTimedOut()) {
-                onFailure(new OpenSearchStatusException("Search request timed out", RestStatus.REQUEST_TIMEOUT));
+                listener.onFailure(new OpenSearchStatusException("Search request timed out", RestStatus.REQUEST_TIMEOUT));
+                return;
             }
 
-            Iterator<SearchHit> hits = response.getHits().iterator();
-            List<CorrelationRule> correlationRules = new ArrayList<>();
-            while (hits.hasNext()) {
-                SearchHit hit = hits.next();
-
+            SearchHit[] hits = response.getHits().getHits();
+            for (SearchHit hit : hits) {
                 XContentParser xcp = XContentType.JSON.xContent().createParser(
                         xContentRegistry,
                         LoggingDeprecationHandler.INSTANCE,
                         hit.getSourceAsString());
 
-                CorrelationRule rule = CorrelationRule.parse(xcp, hit.getId(), hit.getVersion());
-                correlationRules.add(rule);
+                correlationRules.put(hit.getId(), CorrelationRule.parse(xcp, hit.getId(), hit.getVersion()));
             }
-            getValidDocuments(detectorType, indices, correlationRules, relatedDocIds, autoCorrelations);
-        }, e -> {
-            try {
-                log.error("[CORRELATIONS] Exception encountered while searching correlation rule index for finding id {}",
-                        finding.getId(), e);
-                getValidDocuments(detectorType, indices, List.of(), List.of(), autoCorrelations);
-            } catch (Exception ex) {
-                onFailure(ex);
+
+            if (hits.length < CORRELATION_RULES_PAGE_SIZE) {
+                listener.onResponse(new ArrayList<>(correlationRules.values()));
+            } else {
+                searchCorrelationRules(detectorType, hits[hits.length - 1].getSortValues(), correlationRules, listener);
             }
-        }));
+        }, listener::onFailure));
     }
 
     /**

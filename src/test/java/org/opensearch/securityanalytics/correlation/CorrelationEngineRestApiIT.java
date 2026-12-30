@@ -26,8 +26,10 @@ import org.opensearch.test.rest.OpenSearchRestTestCase;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -112,6 +114,45 @@ public class CorrelationEngineRestApiIT extends SecurityAnalyticsRestTestCase {
                 },
                 2, TimeUnit.MINUTES
         );
+    }
+
+    @SuppressWarnings("unchecked")
+    public void testCorrelationWithMoreRulesThanDefaultSearchSize() throws IOException, InterruptedException {
+        LogIndices indices = createIndices();
+        String vpcFlowMonitorId = createVpcFlowDetector(indices.vpcFlowsIndex);
+        String testWindowsMonitorId = createTestWindowsDetector(indices.windowsIndex);
+
+        // A search returns 10 hits unless a size is set
+        Set<String> ruleIds = new HashSet<>();
+        for (int i = 0; i < 15; ++i) {
+            ruleIds.add(createNetworkToAdLdapToWindowsRule(indices));
+        }
+
+        indexDoc(indices.windowsIndex, "2", randomDoc());
+        executeAlertingMonitor(testWindowsMonitorId, Collections.emptyMap());
+        Thread.sleep(5000);
+        indexDoc(indices.vpcFlowsIndex, "1", randomVpcFlowDoc());
+        executeAlertingMonitor(vpcFlowMonitorId, Collections.emptyMap());
+
+        Response getFindingsResponse = makeRequest(client(), "GET", SecurityAnalyticsPlugin.FINDINGS_BASE_URI + "/_search",
+                Map.of("detectorType", "test_windows"), null);
+        String finding = ((List<Map<String, Object>>) entityAsMap(getFindingsResponse).get("findings")).get(0).get("id").toString();
+
+        Set<String> correlatedRuleIds = new HashSet<>();
+        OpenSearchRestTestCase.waitUntil(
+                () -> {
+                    try {
+                        for (Map<String, Object> correlatedFinding : searchCorrelatedFindings(finding, "test_windows", 300000L, 10)) {
+                            correlatedRuleIds.addAll((List<String>) correlatedFinding.get("rules"));
+                        }
+                        return !correlatedRuleIds.isEmpty();
+                    } catch (Exception ex) {
+                        return false;
+                    }
+                },
+                1, TimeUnit.MINUTES
+        );
+        Assert.assertEquals(ruleIds, correlatedRuleIds);
     }
 
     @SuppressWarnings("unchecked")
