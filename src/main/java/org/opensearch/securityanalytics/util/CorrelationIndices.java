@@ -79,7 +79,7 @@ public class CorrelationIndices {
      * exists the metadata which findings need is there as well.
      */
     public void ensureCorrelationIndicesExist(TimeValue indexTimeout, long setupTimestamp, ActionListener<Void> listener) {
-        if (correlationIndexExists() && correlationMetadataIndexExists()) {
+        if (correlationIndexExists() && correlationMetadataIndexExists() && correlationAlertIndexExists()) {
             listener.onResponse(null);
             return;
         }
@@ -127,7 +127,10 @@ public class CorrelationIndices {
             }
         }, listener::onFailure);
         metadataStep.whenComplete(r -> createIfMissing(correlationAlertIndexExists(), this::initCorrelationAlertIndex,
-                IndexUtils::correlationAlertIndexUpdated, alertIndexStep), listener::onFailure);
+                IndexUtils::correlationAlertIndexUpdated, ActionListener.wrap(alertIndexStep::onResponse, e -> {
+                    log.error("Failed to create the correlation alert index", e);
+                    alertIndexStep.onResponse(null); // findings can be correlated without it
+                })), listener::onFailure);
         alertIndexStep.whenComplete(r -> createIfMissing(correlationIndexExists(), this::initCorrelationIndex, () -> {
             IndexUtils.correlationIndexUpdated();
             IndexUtils.lastUpdatedCorrelationHistoryIndex = IndexUtils.getIndexNameWithAlias(clusterService.state(), CORRELATION_HISTORY_WRITE_INDEX);

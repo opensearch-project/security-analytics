@@ -70,6 +70,7 @@ public class CorrelationIndicesTests extends OpenSearchTestCase {
     private final Set<String> metadataIds = new TreeSet<>();
     private final List<String> createRequests = new ArrayList<>();
     private Exception createFailure = null;
+    private Exception alertIndexFailure = null;
 
     private int ready = 0;
     private final List<Exception> failures = new ArrayList<>();
@@ -94,6 +95,8 @@ public class CorrelationIndicesTests extends OpenSearchTestCase {
             pendingRequests.add(() -> {
                 if (createFailure != null) {
                     listener.onFailure(createFailure);
+                } else if (alertIndexFailure != null && index.equals(CORRELATION_ALERT_INDEX)) {
+                    listener.onFailure(alertIndexFailure);
                 } else if (indices.add(index)) {
                     listener.onResponse(new CreateIndexResponse(true, true, index));
                 } else {
@@ -173,6 +176,27 @@ public class CorrelationIndicesTests extends OpenSearchTestCase {
         assertEquals(List.of(HISTORY_INDEX), createRequests);
         assertEquals(Set.of("generated-id"), metadataIds);
         assertEquals(1, ready);
+    }
+
+    public void testMissingAlertIndexIsCreated() {
+        indices.addAll(Set.of(CORRELATION_METADATA_INDEX, HISTORY_INDEX));
+        metadataIds.addAll(Set.of("root", "score"));
+
+        ensureIndicesExist();
+        answerRequests();
+
+        assertEquals(List.of(CORRELATION_ALERT_INDEX), createRequests);
+        assertEquals(1, ready);
+    }
+
+    public void testFindingsAreCorrelatedWithoutAlertIndex() {
+        alertIndexFailure = new IllegalStateException("no alert index");
+        ensureIndicesExist();
+        answerRequests();
+
+        assertTrue(indices.contains(HISTORY_INDEX));
+        assertEquals(1, ready);
+        assertEquals(List.of(), failures);
     }
 
     public void testFailedSetupIsReportedAndTriedAgain() {
