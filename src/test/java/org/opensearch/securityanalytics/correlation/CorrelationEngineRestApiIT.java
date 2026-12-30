@@ -15,19 +15,23 @@ import org.opensearch.search.SearchHit;
 import org.opensearch.securityanalytics.SecurityAnalyticsPlugin;
 import org.opensearch.securityanalytics.SecurityAnalyticsRestTestCase;
 import org.opensearch.securityanalytics.TestHelpers;
+import org.opensearch.securityanalytics.config.monitors.DetectorMonitorConfig;
 import org.opensearch.securityanalytics.model.CustomLogType;
 import org.opensearch.securityanalytics.model.Detector;
 import org.opensearch.securityanalytics.model.DetectorInput;
 import org.opensearch.securityanalytics.model.DetectorRule;
 import org.opensearch.securityanalytics.model.DetectorTrigger;
 import org.opensearch.securityanalytics.settings.SecurityAnalyticsSettings;
+import org.opensearch.securityanalytics.util.CorrelationIndices;
 import org.opensearch.test.rest.OpenSearchRestTestCase;
 
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -112,6 +116,42 @@ public class CorrelationEngineRestApiIT extends SecurityAnalyticsRestTestCase {
                 },
                 2, TimeUnit.MINUTES
         );
+    }
+
+    public void testAllFindingsOfFirstDetectorRunAreRecordedInCorrelationHistory() throws IOException, InterruptedException {
+        LogIndices indices = createIndices();
+        String vpcFlowMonitorId = createVpcFlowDetector(indices.vpcFlowsIndex);
+
+        // The correlation history index does not exist yet, and the findings of a run are correlated at the same time
+        int noOfFindings = 20;
+        for (int i = 0; i < noOfFindings; ++i) {
+            indexDoc(indices.vpcFlowsIndex, String.valueOf(i), randomVpcFlowDoc());
+        }
+        executeAlertingMonitor(vpcFlowMonitorId, Collections.emptyMap());
+
+        String request = "{\"size\": 1000, \"query\": {\"match_all\": {}}}";
+        Set<String> findings = new HashSet<>();
+        for (SearchHit hit : executeSearch(DetectorMonitorConfig.getAllFindingsIndicesPattern("network"), request)) {
+            findings.add(hit.getId());
+        }
+        Assert.assertEquals(noOfFindings, findings.size());
+
+        Set<String> recordedFindings = new HashSet<>();
+        OpenSearchRestTestCase.waitUntil(
+                () -> {
+                    try {
+                        for (SearchHit hit : executeSearch(CorrelationIndices.CORRELATION_HISTORY_WRITE_INDEX, request)) {
+                            recordedFindings.add(hit.getSourceAsMap().get("finding1").toString());
+                        }
+                        return recordedFindings.containsAll(findings);
+                    } catch (Exception ex) {
+                        return false;
+                    }
+                },
+                30, TimeUnit.SECONDS
+        );
+        recordedFindings.retainAll(findings);
+        Assert.assertEquals(noOfFindings, recordedFindings.size());
     }
 
     @SuppressWarnings("unchecked")

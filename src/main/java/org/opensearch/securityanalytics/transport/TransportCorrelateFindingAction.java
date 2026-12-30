@@ -138,62 +138,8 @@ public class TransportCorrelateFindingAction extends HandledTransportAction<Acti
             PublishFindingsRequest transformedRequest = transformRequest(request);
             AsyncCorrelateFindingAction correlateFindingAction = new AsyncCorrelateFindingAction(task, transformedRequest, readUserFromThreadContext(this.threadPool), actionListener);
 
-            if (!this.correlationIndices.correlationIndexExists()) {
-                try {
-                    this.correlationIndices.initCorrelationIndex(ActionListener.wrap(response -> {
-                        if (response.isAcknowledged()) {
-                            IndexUtils.correlationIndexUpdated();
-                            if (IndexUtils.correlationIndexUpdated) {
-                                IndexUtils.lastUpdatedCorrelationHistoryIndex = IndexUtils.getIndexNameWithAlias(
-                                        clusterService.state(),
-                                        CorrelationIndices.CORRELATION_HISTORY_WRITE_INDEX
-                                );
-                            }
-
-                            if (!correlationIndices.correlationMetadataIndexExists()) {
-                                try {
-                                    correlationIndices.initCorrelationMetadataIndex(ActionListener.wrap(createIndexResponse -> {
-                                        if (createIndexResponse.isAcknowledged()) {
-                                            IndexUtils.correlationMetadataIndexUpdated();
-
-                                            correlationIndices.setupCorrelationIndex(indexTimeout, setupTimestamp, ActionListener.wrap(bulkResponse -> {
-                                                if (bulkResponse.hasFailures()) {
-                                                    correlateFindingAction.onFailures(new OpenSearchStatusException(createIndexResponse.toString(), RestStatus.INTERNAL_SERVER_ERROR));
-                                                }
-
-                                                correlateFindingAction.start();
-                                            }, correlateFindingAction::onFailures));
-                                        } else {
-                                            correlateFindingAction.onFailures(new OpenSearchStatusException("Failed to create correlation metadata Index", RestStatus.INTERNAL_SERVER_ERROR));
-                                        }
-                                    }, correlateFindingAction::onFailures));
-                                } catch (Exception ex) {
-                                    correlateFindingAction.onFailures(ex);
-                                }
-                            }
-                            if (!correlationIndices.correlationAlertIndexExists()) {
-                                try {
-                                    correlationIndices.initCorrelationAlertIndex(ActionListener.wrap(createIndexResponse -> {
-                                        if (createIndexResponse.isAcknowledged()) {
-                                            IndexUtils.correlationAlertIndexUpdated();
-                                        } else {
-                                            correlateFindingAction.onFailures(new OpenSearchStatusException("Failed to create correlation metadata Index", RestStatus.INTERNAL_SERVER_ERROR));
-                                        }
-                                    }, correlateFindingAction::onFailures));
-                                } catch (Exception ex) {
-                                    correlateFindingAction.onFailures(ex);
-                                }
-                            }
-                        } else {
-                            correlateFindingAction.onFailures(new OpenSearchStatusException("Failed to create correlation Index", RestStatus.INTERNAL_SERVER_ERROR));
-                        }
-                    }, correlateFindingAction::onFailures));
-                } catch (Exception ex) {
-                    correlateFindingAction.onFailures(ex);
-                }
-            } else {
-                correlateFindingAction.start();
-            }
+            this.correlationIndices.ensureCorrelationIndicesExist(indexTimeout, setupTimestamp,
+                    ActionListener.wrap(response -> correlateFindingAction.start(), correlateFindingAction::onFailures));
         } catch (Exception e) {
             throw new SecurityAnalyticsException("Unknown exception occurred", RestStatus.INTERNAL_SERVER_ERROR, e);
         }
